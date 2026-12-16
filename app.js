@@ -12,7 +12,7 @@ const googleAttribution = document.getElementById('googleAttribution'); // "Cove
 // ===== SETTINGS =====
 
 // Paste your free Google Books API key between the quotes (see instructions).
-const GOOGLE_BOOKS_API_KEY = 'PASTE_YOUR_KEY_HERE';
+const GOOGLE_BOOKS_API_KEY = 'AIzaSyAsGo0nwQBFqxN0rc_-3_WJtwBFSusr0ds';
 
 const CACHE_KEY = 'bookgrid_google_cache_v1';
 const MANUAL_KEY = 'bookgrid_manual_v1';
