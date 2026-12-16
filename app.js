@@ -1,4 +1,4 @@
-// ===== BOOKGRID APPLICATION (Open Library edition) =====
+// ===== BOOKGRID APPLICATION (Google Books + manual cover upload) =====
 
 const bookInput = document.getElementById('bookInput');
 const customTitleInput = document.getElementById('customTitle');
@@ -7,65 +7,79 @@ const progress = document.getElementById('progress');
 const outputSection = document.getElementById('outputSection');
 const bookGrid = document.getElementById('bookGrid');
 const gridTitle = document.getElementById('gridTitle');
+const googleAttribution = document.getElementById('googleAttribution'); // "Covers provided by Google Books" line in index.html
 
-const CACHE_KEY = 'bookgrid_ol_cache_v1';
-const OLD_CACHE_KEY = 'bookgrid_cache'; // Google Books cache from the previous version
+// ===== SETTINGS =====
+
+// Paste your free Google Books API key between the quotes (see instructions).
+const GOOGLE_BOOKS_API_KEY = 'AIzaSyAsGo0nwQBFqxN0rc_-3_WJtwBFSusr0ds';
+
+const CACHE_KEY = 'bookgrid_google_cache_v1';
+const MANUAL_KEY = 'bookgrid_manual_v1';
+const OLD_CACHE_KEYS = ['bookgrid_cache', 'bookgrid_ol_cache_v1']; // caches from earlier versions (not used any more)
 const TITLE_KEY = 'bookgrid_custom_title';
 
-// Open Library settings
-const OL_SEARCH_URL = 'https://openlibrary.org/search.json';
-const OL_COVER_URL = 'https://covers.openlibrary.org/b/id/';
-const OL_FIELDS = 'key,title,author_name,cover_i';
-const MIN_REQUEST_INTERVAL_MS = 1100;   // Open Library: 1 request/second for unidentified apps
+const GOOGLE_BOOKS_URL = 'https://www.googleapis.com/books/v1/volumes';
+const MIN_REQUEST_INTERVAL_MS = 600;
 const REQUEST_TIMEOUT_MS = 15000;
 const DEFAULT_RETRY_AFTER_MS = 15000;
 const MAX_RETRY_AFTER_MS = 60000;
-const MAX_CACHE_ENTRIES = 1000;
 const MAX_CONSECUTIVE_FAILURES = 3;
+
+// Storage limits
+const MAX_CACHE_ENTRIES = 1000;
+const MAX_MANUAL_COVERS = 40;
+const MANUAL_MAX_WIDTH = 500;
 
 // Messages shown on cards that could not get a cover
 const CARD_MESSAGES = {
   notfound: 'No match found',
   nocover: 'No cover available',
+  nokey: 'No Google key set',
+  keyproblem: 'Google key problem',
   ratelimit: 'Rate limited \u2014 try again later',
   network: 'Network error \u2014 try again',
   timeout: 'Request timed out \u2014 try again',
-  server: 'Open Library unavailable \u2014 try again',
+  server: 'Google Books unavailable \u2014 try again',
   imgfail: 'Cover image failed to load',
   invalid: 'Could not read this line',
   skipped: 'Not searched \u2014 try again'
 };
+const CARDS_WITH_ADD_HINT = ['notfound', 'nocover', 'imgfail'];
 
 // ===== SAFE STORAGE (works even if localStorage is blocked, e.g. in some iframes) =====
 
 const memoryStore = {};
 
 function storageGet(key) {
+  if (Object.prototype.hasOwnProperty.call(memoryStore, key)) return memoryStore[key];
   try {
     return localStorage.getItem(key);
   } catch {
-    return Object.prototype.hasOwnProperty.call(memoryStore, key) ? memoryStore[key] : null;
+    return null;
   }
 }
 
 function storageSet(key, value) {
   try {
     localStorage.setItem(key, value);
+    delete memoryStore[key];
   } catch {
     memoryStore[key] = value;
   }
 }
 
 function storageRemove(key) {
+  delete memoryStore[key];
   try {
     localStorage.removeItem(key);
   } catch {
-    delete memoryStore[key];
+    // nothing to remove
   }
 }
 
-// Remove the old Google Books cache (it is not used any more)
-storageRemove(OLD_CACHE_KEY);
+// Remove caches from earlier versions of the app
+OLD_CACHE_KEYS.forEach(storageRemove);
 
 // Load cached custom title
 const savedTitle = storageGet(TITLE_KEY);
@@ -83,11 +97,11 @@ customTitleInput.addEventListener('input', () => {
   }
 });
 
-// ===== CACHE =====
+// ===== CACHES =====
 
-function getCache() {
+function readStore(storeKey) {
   try {
-    const raw = storageGet(CACHE_KEY);
+    const raw = storageGet(storeKey);
     const parsed = raw ? JSON.parse(raw) : {};
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
@@ -95,19 +109,48 @@ function getCache() {
   }
 }
 
-function saveToCache(key, entry) {
+function writeStore(storeKey, data, maxEntries) {
   try {
-    const cache = getCache();
-    cache[key] = entry;
-    const keys = Object.keys(cache);
-    if (keys.length > MAX_CACHE_ENTRIES) {
-      keys.sort((a, b) => ((cache[a] && cache[a].t) || 0) - ((cache[b] && cache[b].t) || 0));
-      keys.slice(0, keys.length - MAX_CACHE_ENTRIES).forEach(k => delete cache[k]);
+    const keys = Object.keys(data);
+    if (keys.length > maxEntries) {
+      keys.sort((a, b) => ((data[a] && data[a].t) || 0) - ((data[b] && data[b].t) || 0));
+      keys.slice(0, keys.length - maxEntries).forEach(k => delete data[k]);
     }
-    storageSet(CACHE_KEY, JSON.stringify(cache));
+    storageSet(storeKey, JSON.stringify(data));
   } catch (e) {
-    console.warn('Cache save failed:', e);
+    console.warn('Save failed:', e);
   }
+}
+
+function getCache() {
+  return readStore(CACHE_KEY);
+}
+
+function saveToCache(key, entry) {
+  const cache = getCache();
+  cache[key] = entry;
+  writeStore(CACHE_KEY, cache, MAX_CACHE_ENTRIES);
+}
+
+// Covers the user added by hand (stored as small images in this browser)
+function getManualCovers() {
+  return readStore(MANUAL_KEY);
+}
+
+function saveManualCover(key, dataUrl) {
+  const covers = getManualCovers();
+  covers[key] = { d: dataUrl, t: Date.now() };
+  writeStore(MANUAL_KEY, covers, MAX_MANUAL_COVERS);
+}
+
+function isGoogleImageUrl(url) {
+  return typeof url === 'string' && /^https:\/\/books\.google\.[a-z.]+\//.test(url);
+}
+
+function googleEnabled() {
+  return typeof GOOGLE_BOOKS_API_KEY === 'string' &&
+    GOOGLE_BOOKS_API_KEY.trim() !== '' &&
+    GOOGLE_BOOKS_API_KEY !== 'PASTE_YOUR_KEY_HERE';
 }
 
 // ===== PARSING AND MATCHING =====
@@ -180,7 +223,7 @@ function titleScore(wanted, found) {
   return total ? shared / total : 0;
 }
 
-// True if any listed Open Library author matches the requested author.
+// True if any listed author matches the requested author.
 // Forgiving on purpose: handles initials ("RF Kuang" = "R. F. Kuang"), first-name-only
 // ("Lily" = "Lily King"), last-name-only, and extra text after the name.
 function authorMatches(wantedAuthor, foundAuthors) {
@@ -222,8 +265,8 @@ function authorMatches(wantedAuthor, foundAuthors) {
   });
 }
 
-// Chooses the best search result that has a cover.
-// Returns { status: 'ok', coverId } | { status: 'nocover' } | { status: 'notfound' }
+// Chooses the best search result that has a cover image.
+// Returns { status: 'ok', doc } | { status: 'nocover' } | { status: 'notfound' }
 function pickCover(docs, interpretations) {
   let sawMatchWithoutCover = false;
 
@@ -235,21 +278,21 @@ function pickCover(docs, interpretations) {
       if (!doc || typeof doc !== 'object') return;
       const score = titleScore(attempt.title, doc.title);
       if (score < minScore) return;
-      if (!authorMatches(attempt.author, doc.author_name)) return;
+      if (!authorMatches(attempt.author, doc.authors)) return;
       candidates.push({ doc, score, index });
     });
 
     if (candidates.length === 0) continue;
 
-    // Only consider the closest title matches, in Open Library's relevance order
+    // Only consider the closest title matches, in Google's relevance order
     const topScore = Math.max(...candidates.map(c => c.score));
     const closest = candidates
       .filter(c => c.score >= topScore - 0.05)
       .sort((a, b) => a.index - b.index);
 
-    const withCover = closest.find(c => Number.isInteger(c.doc.cover_i) && c.doc.cover_i > 0);
+    const withCover = closest.find(c => isGoogleImageUrl(c.doc.imageUrl));
     if (withCover) {
-      return { status: 'ok', coverId: withCover.doc.cover_i };
+      return { status: 'ok', doc: withCover.doc };
     }
     sawMatchWithoutCover = true;
   }
@@ -261,19 +304,19 @@ function bookKey(book) {
   return normalizeText(book.title) + '|' + normalizeText(book.author);
 }
 
-// ===== OPEN LIBRARY REQUESTS (throttled, with retries) =====
+// ===== GOOGLE BOOKS REQUESTS (throttled, with retries) =====
 
-class OLError extends Error {
+class ApiError extends Error {
   constructor(kind, retryAfterMs) {
     super(kind);
-    this.kind = kind; // 'ratelimit' | 'network' | 'timeout' | 'server'
+    this.kind = kind; // 'ratelimit' | 'network' | 'timeout' | 'server' | 'keyproblem'
     this.retryAfterMs = retryAfterMs;
   }
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Guarantees at least MIN_REQUEST_INTERVAL_MS between any two Open Library searches
+// Spaces requests at least MIN_REQUEST_INTERVAL_MS apart
 let nextRequestTime = 0;
 async function waitForRequestSlot() {
   const now = Date.now();
@@ -306,30 +349,47 @@ async function fetchOnce(url) {
     const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
 
     if (response.status === 429) {
-      throw new OLError('ratelimit', parseRetryAfter(response));
+      throw new ApiError('ratelimit', parseRetryAfter(response));
     }
     if (!response.ok) {
-      throw new OLError('server');
+      if ([400, 401, 403].includes(response.status)) {
+        let text = '';
+        try {
+          text = JSON.stringify(await response.json());
+        } catch {
+          // no readable body
+        }
+        if (/rateLimit|quota|dailyLimit/i.test(text)) throw new ApiError('ratelimit');
+        if (response.status !== 400 || /api.?key|keyInvalid/i.test(text)) throw new ApiError('keyproblem');
+      }
+      throw new ApiError('server');
     }
 
     try {
       return await response.json();
     } catch (e) {
-      if (e && e.name === 'AbortError') throw new OLError('timeout');
-      throw new OLError('server');
+      if (e && e.name === 'AbortError') throw new ApiError('timeout');
+      throw new ApiError('server');
     }
   } catch (err) {
-    if (err instanceof OLError) throw err;
-    if (err && err.name === 'AbortError') throw new OLError('timeout');
-    throw new OLError('network');
+    if (err instanceof ApiError) throw err;
+    if (err && err.name === 'AbortError') throw new ApiError('timeout');
+    throw new ApiError('network');
   } finally {
     clearTimeout(timer);
   }
 }
 
-// One search request, with a single retry for temporary problems
-async function openLibrarySearch(params) {
-  const url = `${OL_SEARCH_URL}?${params.toString()}`;
+// One Google Books search, with a single retry for temporary problems
+async function googleSearch(query) {
+  const params = new URLSearchParams({
+    q: query,
+    maxResults: '20',
+    printType: 'books',
+    fields: 'items(volumeInfo(title,authors,imageLinks))',
+    key: GOOGLE_BOOKS_API_KEY.trim()
+  });
+  const url = `${GOOGLE_BOOKS_URL}?${params.toString()}`;
   let attempt = 0;
 
   while (true) {
@@ -338,18 +398,26 @@ async function openLibrarySearch(params) {
 
     try {
       const data = await fetchOnce(url);
-      return Array.isArray(data && data.docs) ? data.docs : [];
+      const items = Array.isArray(data && data.items) ? data.items : [];
+
+      return items.map(item => {
+        const info = (item && item.volumeInfo) || {};
+        const links = info.imageLinks || {};
+        const raw = links.thumbnail || links.smallThumbnail || '';
+        const imageUrl = raw ? raw.replace(/^http:\/\//, 'https://').replace(/&edge=curl/, '') : '';
+        return { title: info.title, authors: info.authors, imageUrl };
+      });
     } catch (err) {
-      if (!(err instanceof OLError)) throw err;
+      if (!(err instanceof ApiError)) throw err;
 
       if (err.kind === 'ratelimit' && attempt < 2) {
         const pause = err.retryAfterMs || DEFAULT_RETRY_AFTER_MS;
-        setProgress(`Open Library asked us to slow down. Pausing ${Math.ceil(pause / 1000)} seconds...`);
+        setProgress(`Google Books asked us to slow down. Pausing ${Math.ceil(pause / 1000)} seconds...`);
         nextRequestTime = Math.max(nextRequestTime, Date.now() + pause);
         continue;
       }
 
-      if (err.kind !== 'ratelimit' && attempt < 2) {
+      if (['network', 'timeout', 'server'].includes(err.kind) && attempt < 2) {
         await sleep(2000);
         continue;
       }
@@ -359,41 +427,53 @@ async function openLibrarySearch(params) {
   }
 }
 
-// Finds the cover ID for one book (cache first, then Open Library)
+// ===== FIND A COVER FOR ONE BOOK =====
+
+// Order: your own uploaded cover, saved matches, then Google Books
 async function lookupCover(book) {
   if (!book.title) return { status: 'invalid' };
 
   const key = bookKey(book);
-  const cached = getCache()[key];
-  if (cached && Number.isInteger(cached.id) && cached.id > 0) {
-    return { status: 'ok', coverId: cached.id, fromCache: true };
+
+  const manual = getManualCovers()[key];
+  if (manual && typeof manual.d === 'string' && manual.d.indexOf('data:image/') === 0) {
+    return { status: 'ok', imageUrl: manual.d, source: 'manual' };
   }
+
+  const cached = getCache()[key];
+  if (cached && isGoogleImageUrl(cached.u)) {
+    return { status: 'ok', imageUrl: cached.u, source: 'google' };
+  }
+
+  if (!googleEnabled()) return { status: 'nokey' };
 
   // If the line contained " by ", also allow that the whole line is the title
   // (e.g. "Death by Water" with no author listed)
   const interpretations = [{ title: book.title, author: book.author }];
   if (book.hasBy) interpretations.push({ title: book.line, author: '' });
 
-  // Search 1: by title only (most reliable), then check the author ourselves
-  const byTitle = new URLSearchParams({ title: book.title, fields: OL_FIELDS, limit: '20' });
-  let outcome = pickCover(await openLibrarySearch(byTitle), interpretations);
+  // Search 1: by title (most reliable), then check the author ourselves
+  // Search 2: title plus author words, helps for very common titles
+  // Search 3: the whole line as a title
+  const clean = text => text.replace(/"/g, '');
+  const queries = [`intitle:"${clean(book.title)}"`];
+  if (book.author) queries.push(`${clean(book.title)} ${clean(book.author)}`);
+  if (book.hasBy) queries.push(`intitle:"${clean(book.line)}"`);
 
-  // Search 2: title plus author, helps for very common titles
-  if (outcome.status === 'notfound' && book.author) {
-    const byAuthor = new URLSearchParams({ title: book.title, author: book.author, fields: OL_FIELDS, limit: '20' });
-    outcome = pickCover(await openLibrarySearch(byAuthor), interpretations);
+  let sawMatchWithoutCover = false;
+
+  for (const query of queries) {
+    const docs = await googleSearch(query);
+    const outcome = pickCover(docs, interpretations);
+
+    if (outcome.status === 'ok') {
+      saveToCache(key, { u: outcome.doc.imageUrl, t: Date.now() });
+      return { status: 'ok', imageUrl: outcome.doc.imageUrl, source: 'google' };
+    }
+    if (outcome.status === 'nocover') sawMatchWithoutCover = true;
   }
 
-  // Search 3: general search using the full line
-  if (outcome.status === 'notfound') {
-    const general = new URLSearchParams({ q: book.line, fields: OL_FIELDS, limit: '20' });
-    outcome = pickCover(await openLibrarySearch(general), interpretations);
-  }
-
-  if (outcome.status === 'ok') {
-    saveToCache(key, { id: outcome.coverId, t: Date.now() });
-  }
-  return outcome;
+  return { status: sawMatchWithoutCover ? 'nocover' : 'notfound' };
 }
 
 // ===== GRID RENDERING =====
@@ -403,31 +483,100 @@ function setProgress(text) {
   progress.classList.add('active');
 }
 
-function makePlaceholder(div, message, label) {
-  div.textContent = message;
-  div.classList.add('placeholder');
-  div.title = label;
+let lastDragEnd = 0;
+
+// Resize an uploaded image so it stays small enough to save in the browser
+function fileToCoverDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('read failed'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('not an image'));
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, MANUAL_MAX_WIDTH / img.width);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        } catch {
+          resolve(reader.result);
+        }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
-// Create book cover element
-function createBookCover(result, label) {
-  const div = document.createElement('div');
-  div.className = 'book-cover';
+// Click a blank card to add your own cover from your device
+function pickManualCover(div, entry, label) {
+  if (Date.now() - lastDragEnd < 400) return; // ignore the click that ends a drag
+
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const dataUrl = await fileToCoverDataUrl(file);
+      saveManualCover(bookKey(entry), dataUrl);
+      fillCard(div, { status: 'ok', imageUrl: dataUrl, source: 'manual' }, label, entry);
+    } catch {
+      setProgress('That image could not be read. Please try a JPG or PNG file.');
+    }
+  };
+  input.click();
+}
+
+// Puts a cover image, or a message card, inside a book cover element
+function fillCard(div, result, label, entry) {
+  div.textContent = '';
+  div.onclick = null;
+  div.style.cursor = '';
+  div.title = '';
+  div.classList.remove('placeholder');
 
   if (result.status === 'ok') {
     const img = document.createElement('img');
     img.alt = label;
-    img.onerror = () => {
-      div.textContent = '';
-      makePlaceholder(div, CARD_MESSAGES.imgfail, label);
-    };
-    // default=false makes Open Library return an error (not a blank image) when a cover is missing
-    img.src = `${OL_COVER_URL}${result.coverId}-L.jpg?default=false`;
+    img.onerror = () => fillCard(div, { status: 'imgfail' }, label, entry);
+    img.src = result.imageUrl;
     div.appendChild(img);
-  } else {
-    makePlaceholder(div, CARD_MESSAGES[result.status] || CARD_MESSAGES.server, label);
+    return;
   }
 
+  div.classList.add('placeholder');
+  div.title = label;
+  div.textContent = CARD_MESSAGES[result.status] || CARD_MESSAGES.server;
+
+  if (CARDS_WITH_ADD_HINT.includes(result.status)) {
+    const hint = document.createElement('span');
+    hint.textContent = 'Click to add your own cover';
+    hint.style.display = 'block';
+    hint.style.marginTop = '6px';
+    hint.style.fontSize = '0.7rem';
+    hint.style.opacity = '0.8';
+    div.appendChild(hint);
+  }
+
+  if (result.status !== 'invalid') {
+    div.style.cursor = 'pointer';
+    div.onclick = () => pickManualCover(div, entry, label);
+  }
+}
+
+// Create book cover element
+function createBookCover(result, label, entry) {
+  const div = document.createElement('div');
+  div.className = 'book-cover';
+  fillCard(div, result, label, entry);
   return div;
 }
 
@@ -440,7 +589,10 @@ function initializeSortable() {
       animation: 150,
       ghostClass: 'sortable-ghost',
       forceFallback: true, // Better mobile support
-      touchStartThreshold: 5
+      touchStartThreshold: 5,
+      onEnd: () => {
+        lastDragEnd = Date.now();
+      }
     });
   } catch (e) {
     console.warn('Drag-and-drop could not start:', e);
@@ -460,25 +612,34 @@ function listBooks(entries) {
 function buildSummary(total, found, problems, abortKind) {
   const parts = [`Found ${found} of ${total} covers.`];
 
+  if (problems.nokey.length) {
+    parts.push('No Google Books API key has been added to app.js yet, so new covers cannot be looked up.');
+  }
   if (problems.notfound.length) {
     parts.push(`No match found for: ${listBooks(problems.notfound)}. Check the spelling of the title and author.`);
   }
   if (problems.nocover.length) {
-    parts.push(`Matched, but Open Library has no cover for: ${listBooks(problems.nocover)}.`);
+    parts.push(`Matched, but no cover is available for: ${listBooks(problems.nocover)}.`);
   }
   if (problems.invalid.length) {
     parts.push(`Could not read: ${listBooks(problems.invalid)}.`);
   }
-  if (problems.imageless.length) {
-    parts.push(`Network or server problem on: ${listBooks(problems.imageless)}.`);
+  if (problems.failed.length) {
+    parts.push(`Network or server problem on: ${listBooks(problems.failed)}.`);
   }
 
-  if (abortKind === 'ratelimit') {
-    parts.push('Open Library is limiting requests right now, so the remaining books were not searched. Wait a few minutes and click Generate Book Grid again. Covers already found are saved.');
+  if (abortKind === 'keyproblem') {
+    parts.push('Google Books rejected the API key (it may be wrong, restricted to a different website, or not active yet), so the remaining books were not searched.');
+  } else if (abortKind === 'ratelimit') {
+    parts.push('Google Books is limiting requests right now (the daily free limit may be used up), so the remaining books were not searched. Wait a while and click Generate Book Grid again. Covers already found are saved.');
   } else if (abortKind) {
-    parts.push('Open Library could not be reached (this can be a network problem, or Open Library temporarily limiting requests), so the remaining books were not searched. Check your connection and try again in a few minutes. Covers already found are saved.');
-  } else if (problems.imageless.length) {
+    parts.push('Google Books could not be reached, so the remaining books were not searched. Check your connection and try again in a few minutes. Covers already found are saved.');
+  } else if (problems.failed.length) {
     parts.push('Please try again in a few minutes.');
+  }
+
+  if (problems.notfound.length || problems.nocover.length) {
+    parts.push('Tip: click a blank card to add your own cover image.');
   }
 
   return parts.join(' ');
@@ -515,6 +676,7 @@ async function generateGrid() {
     // Clear previous grid
     bookGrid.innerHTML = '';
     outputSection.classList.remove('active');
+    if (googleAttribution) googleAttribution.style.display = 'none';
 
     // Update custom title
     const customTitle = customTitleInput.value.trim();
@@ -529,12 +691,13 @@ async function generateGrid() {
     generateBtn.disabled = true;
     setProgress(`Fetching covers... (0/${entries.length})`);
 
-    const problems = { notfound: [], nocover: [], invalid: [], imageless: [] };
+    const problems = { notfound: [], nocover: [], invalid: [], failed: [], nokey: [] };
     let found = 0;
+    let googleUsed = 0;
     let abortKind = null;
     let consecutiveFailures = 0;
 
-    // Look up covers one at a time (searches are spaced out automatically)
+    // Look up covers one at a time (requests are spaced out automatically)
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       let result;
@@ -550,21 +713,24 @@ async function generateGrid() {
           result = { status: err && err.kind ? err.kind : 'server' };
         }
 
-        if (result.status === 'ratelimit') {
-          abortKind = 'ratelimit';
-          problems.imageless.push(entry);
+        if (result.status === 'ratelimit' || result.status === 'keyproblem') {
+          abortKind = result.status;
         } else if (['network', 'timeout', 'server'].includes(result.status)) {
-          problems.imageless.push(entry);
+          problems.failed.push(entry);
           consecutiveFailures++;
           if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) abortKind = result.status;
         } else {
           consecutiveFailures = 0;
-          if (result.status === 'ok') found++;
-          else if (problems[result.status]) problems[result.status].push(entry);
+          if (result.status === 'ok') {
+            found++;
+            if (result.source === 'google') googleUsed++;
+          } else if (problems[result.status]) {
+            problems[result.status].push(entry);
+          }
         }
       }
 
-      bookGrid.appendChild(createBookCover(result, entry.line));
+      bookGrid.appendChild(createBookCover(result, entry.line, entry));
     }
 
     // Show output
@@ -574,6 +740,7 @@ async function generateGrid() {
     } else {
       setProgress(buildSummary(entries.length, found, problems, abortKind));
     }
+    if (googleAttribution) googleAttribution.style.display = googleUsed > 0 ? 'block' : 'none';
     outputSection.classList.add('active');
 
     // Initialize drag-and-drop
