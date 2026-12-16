@@ -90,7 +90,7 @@ textarea:focus {
 
 button {
   background: linear-gradient(135deg, #FEC6D0 0%, #FFB6C1 100%);
-  color: white;
+  color: #F7739F;
   border: none;
   padding: 15px 40px;
   font-size: 1.1rem;
