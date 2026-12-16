@@ -12,7 +12,7 @@ const googleAttribution = document.getElementById('googleAttribution'); // "Cove
 // ===== SETTINGS =====
 
 // Paste your free Google Books API key between the quotes (see instructions).
-const GOOGLE_BOOKS_API_KEY = 'AIzaSyAsGo0nwQBFqxN0rc_-3_WJtwBFSusr0ds';
+const GOOGLE_BOOKS_API_KEY = 'PASTE_YOUR_KEY_HERE';
 
 const CACHE_KEY = 'bookgrid_google_cache_v1';
 const MANUAL_KEY = 'bookgrid_manual_v1';
@@ -30,6 +30,7 @@ const MAX_CONSECUTIVE_FAILURES = 3;
 const MAX_CACHE_ENTRIES = 1000;
 const MAX_MANUAL_COVERS = 40;
 const MANUAL_MAX_WIDTH = 500;
+const DOUBLE_TAP_MS = 400; // two clicks/taps within this time on a cover = replace it
 
 // Messages shown on cards that could not get a cover
 const CARD_MESSAGES = {
@@ -150,7 +151,7 @@ function isGoogleImageUrl(url) {
 function googleEnabled() {
   return typeof GOOGLE_BOOKS_API_KEY === 'string' &&
     GOOGLE_BOOKS_API_KEY.trim() !== '' &&
-    GOOGLE_BOOKS_API_KEY !== 'PASTE_YOUR_KEY_HERE';
+    GOOGLE_BOOKS_API_KEY !== 'AIzaSyAsGo0nwQBFqxN0rc_-3_WJtwBFSusr0ds';
 }
 
 // ===== PARSING AND MATCHING =====
@@ -307,10 +308,11 @@ function bookKey(book) {
 // ===== GOOGLE BOOKS REQUESTS (throttled, with retries) =====
 
 class ApiError extends Error {
-  constructor(kind, retryAfterMs) {
+  constructor(kind, retryAfterMs, detail) {
     super(kind);
     this.kind = kind; // 'ratelimit' | 'network' | 'timeout' | 'server' | 'keyproblem'
     this.retryAfterMs = retryAfterMs;
+    this.detail = detail || ''; // Google's own explanation, when it gives one
   }
 }
 
@@ -354,13 +356,21 @@ async function fetchOnce(url) {
     if (!response.ok) {
       if ([400, 401, 403].includes(response.status)) {
         let text = '';
+        let detail = '';
         try {
-          text = JSON.stringify(await response.json());
+          const body = await response.json();
+          text = JSON.stringify(body);
+          const err = (body && body.error) || {};
+          const reason = (err.details && err.details[0] && err.details[0].reason) ||
+            (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
+          detail = `${err.message || ''} ${reason ? '[' + reason + ']' : ''}`.trim();
         } catch {
           // no readable body
         }
         if (/rateLimit|quota|dailyLimit/i.test(text)) throw new ApiError('ratelimit');
-        if (response.status !== 400 || /api.?key|keyInvalid/i.test(text)) throw new ApiError('keyproblem');
+        if (response.status !== 400 || /api.?key|keyInvalid/i.test(text)) {
+          throw new ApiError('keyproblem', undefined, detail || `HTTP ${response.status}`);
+        }
       }
       throw new ApiError('server');
     }
@@ -535,11 +545,29 @@ function pickManualCover(div, entry, label) {
   input.click();
 }
 
+// Double-click (or double-tap) a finished cover to replace it with your own image.
+// Nothing is drawn on the covers, so screenshots stay clean.
+function enableReplaceOnDoubleClick(div, entry, label) {
+  let lastTap = 0;
+  div.style.touchAction = 'manipulation'; // stops double-tap from zooming the page
+  div.onclick = () => {
+    if (Date.now() - lastDragEnd < 400) return; // ignore the click that ends a drag
+    const now = Date.now();
+    if (now - lastTap < DOUBLE_TAP_MS) {
+      lastTap = 0;
+      pickManualCover(div, entry, label);
+    } else {
+      lastTap = now;
+    }
+  };
+}
+
 // Puts a cover image, or a message card, inside a book cover element
 function fillCard(div, result, label, entry) {
   div.textContent = '';
   div.onclick = null;
   div.style.cursor = '';
+  div.style.touchAction = '';
   div.title = '';
   div.classList.remove('placeholder');
 
@@ -549,6 +577,7 @@ function fillCard(div, result, label, entry) {
     img.onerror = () => fillCard(div, { status: 'imgfail' }, label, entry);
     img.src = result.imageUrl;
     div.appendChild(img);
+    enableReplaceOnDoubleClick(div, entry, label);
     return;
   }
 
@@ -576,6 +605,8 @@ function fillCard(div, result, label, entry) {
 function createBookCover(result, label, entry) {
   const div = document.createElement('div');
   div.className = 'book-cover';
+  div.style.userSelect = 'none';
+  div.style.webkitUserSelect = 'none';
   fillCard(div, result, label, entry);
   return div;
 }
@@ -609,7 +640,7 @@ function listBooks(entries) {
   return shown.join('; ') + (extra > 0 ? ` (+${extra} more)` : '');
 }
 
-function buildSummary(total, found, problems, abortKind) {
+function buildSummary(total, found, problems, abortKind, keyDetail) {
   const parts = [`Found ${found} of ${total} covers.`];
 
   if (problems.nokey.length) {
@@ -629,7 +660,15 @@ function buildSummary(total, found, problems, abortKind) {
   }
 
   if (abortKind === 'keyproblem') {
-    parts.push('Google Books rejected the API key (it may be wrong, restricted to a different website, or not active yet), so the remaining books were not searched.');
+    let where = '';
+    try {
+      where = window.location.origin;
+    } catch {
+      where = '';
+    }
+    parts.push('Google Books rejected the API key, so the remaining books were not searched.');
+    if (keyDetail) parts.push(`Google says: "${keyDetail.slice(0, 250)}"`);
+    if (where) parts.push(`This page is running at: ${where} (a website-restricted key must list this address).`);
   } else if (abortKind === 'ratelimit') {
     parts.push('Google Books is limiting requests right now (the daily free limit may be used up), so the remaining books were not searched. Wait a while and click Generate Book Grid again. Covers already found are saved.');
   } else if (abortKind) {
@@ -695,6 +734,7 @@ async function generateGrid() {
     let found = 0;
     let googleUsed = 0;
     let abortKind = null;
+    let keyDetail = '';
     let consecutiveFailures = 0;
 
     // Look up covers one at a time (requests are spaced out automatically)
@@ -711,6 +751,7 @@ async function generateGrid() {
           result = await lookupCover(entry);
         } catch (err) {
           result = { status: err && err.kind ? err.kind : 'server' };
+          if (err && err.detail) keyDetail = err.detail;
         }
 
         if (result.status === 'ratelimit' || result.status === 'keyproblem') {
@@ -738,7 +779,7 @@ async function generateGrid() {
     if (found === entries.length) {
       progress.classList.remove('active');
     } else {
-      setProgress(buildSummary(entries.length, found, problems, abortKind));
+      setProgress(buildSummary(entries.length, found, problems, abortKind, keyDetail));
     }
     if (googleAttribution) googleAttribution.style.display = googleUsed > 0 ? 'block' : 'none';
     outputSection.classList.add('active');
@@ -757,6 +798,17 @@ async function generateGrid() {
     isGenerating = false;
     generateBtn.disabled = false;
   }
+}
+
+// Tip about replacing covers, added to the instructions box (not part of the grid screenshot)
+const instructionsBox = document.querySelector('.instructions');
+if (instructionsBox) {
+  const tip = document.createElement('p');
+  const tipLabel = document.createElement('strong');
+  tipLabel.textContent = 'Replace a cover:';
+  tip.appendChild(tipLabel);
+  tip.appendChild(document.createTextNode(' Double-click (or double-tap) any cover to upload your own image.'));
+  instructionsBox.appendChild(tip);
 }
 
 // Event listener
