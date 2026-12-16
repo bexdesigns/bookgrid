@@ -122,6 +122,7 @@ function parseBookLine(raw) {
   const line = String(raw)
     .replace(/^\s*(?:[-*\u2022]|\d+[.)])\s+/, '') // list bullets / numbering
     .replace(/[\u201C\u201D]/g, '"')
+    .replace(/(?:\.{3}|\u2026)\s*$/, '') // trailing "..." from cut-off text
     .trim();
 
   const match = line.match(/^(.*\S)\s+by\s+(\S.*)$/i);
@@ -180,7 +181,8 @@ function titleScore(wanted, found) {
 }
 
 // True if any listed Open Library author matches the requested author.
-// Matches on last name plus first initial, so "J.K. Rowling" = "J. K. Rowling".
+// Forgiving on purpose: handles initials ("RF Kuang" = "R. F. Kuang"), first-name-only
+// ("Lily" = "Lily King"), last-name-only, and extra text after the name.
 function authorMatches(wantedAuthor, foundAuthors) {
   if (!wantedAuthor) return true;
   if (!Array.isArray(foundAuthors) || foundAuthors.length === 0) return false;
@@ -192,16 +194,30 @@ function authorMatches(wantedAuthor, foundAuthors) {
 
   return wantedList.some(wanted => {
     const wantedParts = wanted.split(' ');
-    const wantedFirst = wantedParts[0];
-    const wantedLast = wantedParts[wantedParts.length - 1];
+    const wantedCompact = wanted.replace(/ /g, '');
 
     return foundAuthors.some(found => {
       const foundParts = normalizeText(found).split(' ').filter(Boolean);
       if (foundParts.length === 0) return false;
-      if (wanted === foundParts.join(' ')) return true;
-      if (wantedLast !== foundParts[foundParts.length - 1]) return false;
-      if (wantedParts.length === 1 || foundParts.length === 1) return true;
-      return wantedFirst.charAt(0) === foundParts[0].charAt(0);
+      if (wantedCompact === foundParts.join('')) return true;
+
+      // Only one word given (just a first or last name)
+      if (wantedParts.length === 1) return foundParts.includes(wantedParts[0]);
+
+      // Last name must appear, and the first name (or initial) must agree
+      const foundFirst = foundParts[0];
+      const foundLast = foundParts[foundParts.length - 1];
+      if (!wantedParts.includes(foundLast)) return false;
+      if (foundParts.length === 1) return true;
+      return wantedParts
+        .filter(part => part !== foundLast)
+        .some(part => {
+          // Two full first names must agree; an initial only needs to match the first letter
+          if (part.length > 2 && foundFirst.length > 2) {
+            return part === foundFirst || part.startsWith(foundFirst) || foundFirst.startsWith(part);
+          }
+          return part.charAt(0) === foundFirst.charAt(0);
+        });
     });
   });
 }
@@ -358,14 +374,19 @@ async function lookupCover(book) {
   const interpretations = [{ title: book.title, author: book.author }];
   if (book.hasBy) interpretations.push({ title: book.line, author: '' });
 
-  const primary = new URLSearchParams({ title: book.title, fields: OL_FIELDS, limit: '10' });
-  if (book.author) primary.set('author', book.author);
+  // Search 1: by title only (most reliable), then check the author ourselves
+  const byTitle = new URLSearchParams({ title: book.title, fields: OL_FIELDS, limit: '20' });
+  let outcome = pickCover(await openLibrarySearch(byTitle), interpretations);
 
-  let outcome = pickCover(await openLibrarySearch(primary), interpretations);
+  // Search 2: title plus author, helps for very common titles
+  if (outcome.status === 'notfound' && book.author) {
+    const byAuthor = new URLSearchParams({ title: book.title, author: book.author, fields: OL_FIELDS, limit: '20' });
+    outcome = pickCover(await openLibrarySearch(byAuthor), interpretations);
+  }
 
-  // Second chance: a general search using the full line
+  // Search 3: general search using the full line
   if (outcome.status === 'notfound') {
-    const general = new URLSearchParams({ q: book.line, fields: OL_FIELDS, limit: '10' });
+    const general = new URLSearchParams({ q: book.line, fields: OL_FIELDS, limit: '20' });
     outcome = pickCover(await openLibrarySearch(general), interpretations);
   }
 
@@ -578,6 +599,6 @@ generateBtn.addEventListener('click', generateGrid);
 bookInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
-    generateGrid();
+    generateBtn.click();
   }
 });
