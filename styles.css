@@ -2,21 +2,34 @@
    BOOKGRID by BEXDESIGNS — BECCA RISA LUNA
    ========================================= */
 
-/* Page background */
+/* -----------------------------------------
+   1. Reset and page base
+   ----------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+}
 
 html,
 body {
   background: #ffffff;
   color: #111111;
-  margin: 0;
-  padding: 0;
   min-height: 0;
   font-family: -apple-system, BlinkMacSystemFont,
     "Helvetica Neue", Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Main container */
+/* -----------------------------------------
+   2. Page layout and header
+   ----------------------------------------- */
 
 .container {
   width: 100%;
@@ -25,14 +38,28 @@ body {
   padding: 12px 4px 30px;
 }
 
-/* Header, if present */
-
 header {
   color: #111111;
   margin-bottom: 24px;
 }
 
-/* Book list input card */
+header h1 {
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.8px;
+  line-height: 1.2;
+  margin-bottom: 8px;
+}
+
+.subtitle {
+  color: #666666;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+/* -----------------------------------------
+   3. Book list input card
+   ----------------------------------------- */
 
 .input-section {
   background: #ffffff;
@@ -42,8 +69,6 @@ header {
   margin-bottom: 32px;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.04);
 }
-
-/* Typography */
 
 .input-section h2 {
   color: #111111;
@@ -107,7 +132,9 @@ textarea:focus,
   box-shadow: 0 0 0 1px #111111;
 }
 
-/* Generate button */
+/* -----------------------------------------
+   4. Generate button
+   ----------------------------------------- */
 
 #generateBtn {
   display: inline-block;
@@ -154,9 +181,13 @@ textarea:focus,
   box-shadow: none;
 }
 
-/* Loading progress */
+/* -----------------------------------------
+   5. Progress and message box
+   (hidden until the script shows it)
+   ----------------------------------------- */
 
 .progress {
+  display: none;
   background: #f7f7f7;
   color: #333333;
   border-radius: 6px;
@@ -164,6 +195,24 @@ textarea:focus,
   margin-top: 20px;
   font-size: 15px;
   font-weight: 500;
+  line-height: 1.5;
+}
+
+.progress.active {
+  display: block;
+}
+
+/* -----------------------------------------
+   6. Output section
+   (hidden until a grid has been generated)
+   ----------------------------------------- */
+
+.output-section {
+  display: none;
+}
+
+.output-section.active {
+  display: block;
 }
 
 /* Sharing instructions */
@@ -192,31 +241,67 @@ textarea:focus,
   line-height: 1.6;
 }
 
-/* Generated book grid */
+/* -----------------------------------------
+   7. Grid frame and custom title
+   ----------------------------------------- */
 
 .grid-frame {
+  width: 100%;
+  max-width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  margin-bottom: 20px;
+  padding: 40px 20px;
   background: #ffffff;
   border: none;
   border-radius: 0;
   box-shadow: none;
-  padding: 40px 20px;
-  margin-bottom: 20px;
 }
 
 .grid-title {
+  display: none;
   color: #111111;
   font-size: 32px;
   font-weight: 600;
   letter-spacing: -0.8px;
   line-height: 1.2;
   margin-bottom: 36px;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
-/* Book covers */
+.grid-title.active {
+  display: block;
+}
+
+/* -----------------------------------------
+   8. Book grid (desktop default)
+   ----------------------------------------- */
+
+.book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 20px;
+  width: 100%;
+  align-items: start;
+  justify-items: center;
+}
+
+/* -----------------------------------------
+   9. Individual covers
+   ----------------------------------------- */
 
 .book-cover {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
   border-radius: 4px;
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.1);
+  cursor: grab;
+  transition: transform 0.2s ease,
+              box-shadow 0.2s ease;
 }
 
 .book-cover:hover {
@@ -224,17 +309,80 @@ textarea:focus,
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.14);
 }
 
-.book-cover.placeholder {
-  background: #f5f5f5;
-  color: #666666;
-  box-shadow: none;
+.book-cover:active {
+  cursor: grabbing;
 }
 
-/* Mobile */
+.book-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+/* Cards with no cover (message, plus "click to add your own cover") */
+
+.book-cover.placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: #f5f5f5;
+  color: #666666;
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 10px;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+
+/* Drag and drop */
+
+.sortable-ghost {
+  opacity: 0.4;
+}
+
+/* -----------------------------------------
+   10. Google Books credit line
+   (shown by the script only when a Google cover is used;
+   the !important rules override the white text set inline
+   in index.html, which is invisible on a white page)
+   ----------------------------------------- */
+
+#googleAttribution {
+  color: #666666 !important;
+  font-size: 13px !important;
+  margin: 0 0 20px !important;
+}
+
+#googleAttribution a {
+  color: #666666 !important;
+}
+
+/* -----------------------------------------
+   11. Responsive layout
+   ----------------------------------------- */
+
+/* Tablet */
+
+@media (min-width: 769px) and (max-width: 1024px) {
+  .book-grid {
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 16px;
+  }
+}
+
+/* Mobile — always four books per row */
 
 @media (max-width: 768px) {
   .container {
     padding: 8px 2px 20px;
+  }
+
+  header h1 {
+    font-size: 26px;
   }
 
   .input-section {
@@ -268,6 +416,14 @@ textarea:focus,
     margin-top: 18px;
   }
 
+  .instructions h3 {
+    font-size: 18px;
+  }
+
+  .instructions p {
+    font-size: 14px;
+  }
+
   .grid-frame {
     padding: 24px 4px;
   }
@@ -277,131 +433,6 @@ textarea:focus,
     margin-bottom: 24px;
   }
 
-  .instructions h3 {
-    font-size: 18px;
-  }
-
-  .instructions p {
-    font-size: 14px;
-  }
-
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-/* Show output only after generation */
-
-.output-section {
-  display: none;
-}
-
-.output-section.active {
-  display: block;
-}
-
-/* Loading indicator */
-
-.progress {
-  display: none;
-}
-
-.progress.active {
-  display: block;
-}
-
-/* Custom grid title */
-
-.grid-title {
-  display: none;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.grid-title.active {
-  display: block;
-}
-
-/* Grid container */
-
-.grid-frame {
-  width: 100%;
-  max-width: 100%;
-  margin-left: auto;
-  margin-right: auto;
-}
-
-/* Desktop book grid */
-
-.book-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 20px;
-  width: 100%;
-  align-items: start;
-  justify-items: center;
-}
-
-/* Individual covers */
-
-.book-cover {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-  aspect-ratio: 2 / 3;
-  overflow: hidden;
-  border-radius: 4px;
-  cursor: grab;
-  transition: transform 0.2s ease,
-              box-shadow 0.2s ease;
-}
-
-/* Constrain cover images */
-
-.book-cover img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-}
-
-/* Missing cover placeholders */
-
-.book-cover.placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  background: #f5f5f5;
-  color: #666666;
-  font-size: 13px;
-  padding: 10px;
-  overflow-wrap: anywhere;
-}
-
-/* Drag and drop */
-
-.book-cover:active {
-  cursor: grabbing;
-}
-
-.sortable-ghost {
-  opacity: 0.4;
-}
-
-/* Tablet */
-
-@media (min-width: 769px) and (max-width: 1024px) {
-  .book-grid {
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-    gap: 16px;
-  }
-}
-
-/* Mobile — four books per row */
-
-@media (max-width: 768px) {
   .book-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
@@ -415,5 +446,4 @@ textarea:focus,
     font-size: 11px;
     padding: 4px;
   }
-}
 }
