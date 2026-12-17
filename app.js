@@ -811,6 +811,40 @@ if (instructionsBox) {
   instructionsBox.appendChild(tip);
 }
 
+// ===== AUTO-RESIZE FOR WORDPRESS EMBED =====
+// When this page is inside an iframe, tell the parent page how tall the content is
+// so the iframe can fit it exactly (no big empty gap). Does nothing outside an iframe.
+let lastSentHeight = 0;
+function sendHeightToParent() {
+  try {
+    if (window.parent === window) return;
+    const height = Math.ceil(document.body.getBoundingClientRect().height);
+    if (!height || height === lastSentHeight) return;
+    lastSentHeight = height;
+    window.parent.postMessage({ type: 'bookgrid-height', height }, '*');
+  } catch {
+    // parent not reachable; nothing to do
+  }
+}
+
+if (window.parent !== window) {
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(sendHeightToParent).observe(document.body);
+  }
+  window.addEventListener('load', sendHeightToParent);
+  window.addEventListener('resize', sendHeightToParent);
+  // Cover images load after the grid is built, so check again as they arrive
+  bookGrid.addEventListener('load', sendHeightToParent, true);
+  // The parent can ask for the height again (used when the page first loads)
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'bookgrid-request-height') {
+      lastSentHeight = 0;
+      sendHeightToParent();
+    }
+  });
+  setTimeout(sendHeightToParent, 300);
+}
+
 // Event listener
 generateBtn.addEventListener('click', generateGrid);
 
