@@ -151,7 +151,7 @@ function isGoogleImageUrl(url) {
 function googleEnabled() {
   return typeof GOOGLE_BOOKS_API_KEY === 'string' &&
     GOOGLE_BOOKS_API_KEY.trim() !== '' &&
-    GOOGLE_BOOKS_API_KEY !== 'AIzaSyAsGo0nwQBFqxN0rc_-3_WJtwBFSusr0ds';
+    GOOGLE_BOOKS_API_KEY !== 'PASTE_YOUR_KEY_HERE';
 }
 
 // ===== PARSING AND MATCHING =====
